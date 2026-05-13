@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>DevExtreme Scheduler — does popup.on('hiding') accumulate?</title>
+  <link rel="stylesheet" href="https://cdn3.devexpress.com/jslib/25.1.6/css/dx.light.css">
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+  <script src="https://cdn3.devexpress.com/jslib/25.1.6/js/dx.all.js"></script>
+  <style>
+    body { font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif; margin: 0; padding: 20px; background: #fafafa; }
+    h1 { margin: 0 0 8px 0; font-size: 20px; }
+    p.lead { color: #555; margin: 0 0 16px 0; max-width: 900px; line-height: 1.5; }
+    .layout { display: grid; grid-template-columns: 1fr 380px; gap: 20px; align-items: start; }
+    #scheduler { background: white; }
+    .panel { background: white; border: 1px solid #ddd; border-radius: 6px; padding: 16px; }
+    .panel h2 { margin: 0 0 12px 0; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: #444; }
+    .stat { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0; border-bottom: 1px solid #f0f0f0; }
+    .stat:last-child { border-bottom: none; }
+    .stat .label { font-size: 13px; color: #666; }
+    .stat .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .value.green { color: #1b7a2e; }
+    .value.red { color: #b3261e; }
+    .value.gray { color: #888; font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .log { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; background: #1f2329; color: #d4d4d4; border-radius: 6px; padding: 10px; height: 240px; overflow-y: auto; }
+    .log .line { white-space: pre-wrap; }
+    .log .line.install { color: #82aaff; }
+    .log .line.fire { color: #c3e88d; }
+    .log .line.open { color: #ffcb6b; }
+    .log .line.close { color: #f78c6c; }
+    .verdict { margin-top: 14px; padding: 10px 12px; border-radius: 6px; font-size: 13px; }
+    .verdict.ok { background: #e6f4ea; color: #1b5e20; border: 1px solid #b6dbb9; }
+    .verdict.bad { background: #fde7e9; color: #8a1c1c; border: 1px solid #f5b9bd; }
+    button { padding: 8px 12px; border-radius: 4px; border: 1px solid #ccc; background: white; cursor: pointer; font-size: 13px; }
+    button:hover { background: #f0f0f0; }
+  </style>
+</head>
+<body>
+  <h1>Does <code>popup.on('hiding', ...)</code> inside <code>onAppointmentFormOpening</code> accumulate listeners?</h1>
+  <p class="lead">
+    Open any appointment, then close the form (Cancel or click outside). Repeat several times.
+    Hypothesis (from PR-review): each opening adds a fresh listener without <code>.off()</code>, so the handler should fire <em>N</em> times on the <em>N</em>-th close.
+    Reality (from DevExtreme source): <code>AppointmentPopup.show()</code> calls <code>disposePopup()</code> before creating a new popup — so each opening starts with a brand-new instance, and listeners die with the old one.
+  </p>
+
+  <div class="layout">
+    <div id="scheduler"></div>
+
+    <div>
+      <div class="panel">
+        <h2>Counters</h2>
+        <div class="stat"><span class="label">Listener installations</span><span class="value" id="cnt-installs">0</span></div>
+        <div class="stat"><span class="label">Hiding fires (last close)</span><span class="value" id="cnt-last-fires">0</span></div>
+        <div class="stat"><span class="label">Total hiding fires</span><span class="value" id="cnt-total-fires">0</span></div>
+        <div class="stat"><span class="label">Unique popup instances seen</span><span class="value" id="cnt-instances">0</span></div>
+        <div class="stat"><span class="label">Last popup instance id</span><span class="value gray" id="last-instance">—</span></div>
+        <div id="verdict" class="verdict ok" style="display:none;"></div>
+        <div style="margin-top:10px"><button onclick="resetCounters()">Reset counters</button></div>
+      </div>
+
+      <div class="panel" style="margin-top:14px">
+        <h2>Event log</h2>
+        <div class="log" id="log"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let installCount = 0;
+  let totalFires = 0;
+  let lastCloseFires = 0;
+  const seenInstanceIds = new Set();
+  let popupSeq = 0;
+  const popupIdByInstance = new WeakMap();
+  let lastInstanceId = '—';
+
+  const $log = document.getElementById('log');
+  function log(line, cls) {
+    const div = document.createElement('div');
+    div.className = 'line ' + (cls || '');
+    const ts = new Date().toISOString().substring(11, 23);
+    div.textContent = '[' + ts + '] ' + line;
+    $log.appendChild(div);
+    $log.scrollTop = $log.scrollHeight;
+  }
+  function renderStats() {
+    document.getElementById('cnt-installs').textContent = installCount;
+    document.getElementById('cnt-last-fires').textContent = lastCloseFires;
+    document.getElementById('cnt-total-fires').textContent = totalFires;
+    document.getElementById('cnt-instances').textContent = seenInstanceIds.size;
+    document.getElementById('last-instance').textContent = lastInstanceId;
+
+    const v = document.getElementById('verdict');
+    if (installCount === 0) {
+      v.style.display = 'none';
+      return;
+    }
+    if (totalFires > seenInstanceIds.size) {
+      v.style.display = 'block';
+      v.className = 'verdict bad';
+      v.textContent = 'Listeners ARE accumulating: total fires (' + totalFires + ') > unique popup instances (' + seenInstanceIds.size + '). PR-review concern was correct.';
+    } else if (installCount === seenInstanceIds.size && totalFires <= seenInstanceIds.size) {
+      v.style.display = 'block';
+      v.className = 'verdict ok';
+      v.textContent = 'Listeners do NOT accumulate. Each opening = new popup instance; old listeners die with the old instance.';
+    } else {
+      v.style.display = 'none';
+    }
+  }
+  function resetCounters() {
+    installCount = 0; totalFires = 0; lastCloseFires = 0;
+    seenInstanceIds.clear(); lastInstanceId = '—';
+    $log.innerHTML = '';
+    renderStats();
+    log('counters reset', 'open');
+  }
+  function instanceIdOf(popup) {
+    if (!popupIdByInstance.has(popup)) {
+      popupSeq += 1;
+      popupIdByInstance.set(popup, 'P#' + popupSeq);
+    }
+    return popupIdByInstance.get(popup);
+  }
+
+  const appointments = [
+    { text: 'Daily standup', startDate: new Date(2025, 4, 13, 9, 0), endDate: new Date(2025, 4, 13, 9, 30) },
+    { text: 'Design review',  startDate: new Date(2025, 4, 13, 11, 0), endDate: new Date(2025, 4, 13, 12, 0) },
+    { text: 'Lunch',          startDate: new Date(2025, 4, 13, 13, 0), endDate: new Date(2025, 4, 13, 14, 0) },
+    { text: '1:1 with Alex',  startDate: new Date(2025, 4, 14, 15, 0), endDate: new Date(2025, 4, 14, 16, 0) },
+  ];
+
+  $('#scheduler').dxScheduler({
+    dataSource: appointments,
+    views: ['week'],
+    currentView: 'week',
+    currentDate: new Date(2025, 4, 13),
+    startDayHour: 8,
+    endDayHour: 19,
+    height: 700,
+    onAppointmentFormOpening: function (e) {
+      const id = instanceIdOf(e.popup);
+      const isNew = !seenInstanceIds.has(id);
+      seenInstanceIds.add(id);
+      lastInstanceId = id;
+
+      log('onAppointmentFormOpening fired — popup instance ' + id + (isNew ? ' (new!)' : ' (reused?)'), 'open');
+
+      installCount += 1;
+      lastCloseFires = 0;
+
+      e.popup.on('hiding', function () {
+        totalFires += 1;
+        lastCloseFires += 1;
+        log("hiding handler #" + installCount + " fired on " + id + " (lastCloseFires=" + lastCloseFires + ")", 'fire');
+        renderStats();
+      });
+
+      log("installed hiding handler #" + installCount + " on " + id, 'install');
+      renderStats();
+    },
+  });
+
+  log('demo ready — open an appointment to begin', 'open');
+  renderStats();
+</script>
+</body>
+</html>
