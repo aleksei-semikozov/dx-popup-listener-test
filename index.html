@@ -3,9 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <title>DevExtreme Scheduler — does popup.on('hiding') accumulate?</title>
-  <link rel="stylesheet" href="https://cdn3.devexpress.com/jslib/25.1.6/css/dx.light.css">
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <script src="https://cdn3.devexpress.com/jslib/25.1.6/js/dx.all.js"></script>
+  <script>
+    const allowedVersions = ['25.1.6', '25.1.11', '25.2.3', '25.2.6'];
+    const params = new URLSearchParams(location.search);
+    const requested = params.get('v');
+    const version = allowedVersions.includes(requested) ? requested : '25.1.11';
+    document.write('<link rel="stylesheet" href="https://cdn3.devexpress.com/jslib/' + version + '/css/dx.light.css">');
+    document.write('<scr' + 'ipt src="https://code.jquery.com/jquery-3.7.1.min.js"></scr' + 'ipt>');
+    document.write('<scr' + 'ipt src="https://cdn3.devexpress.com/jslib/' + version + '/js/dx.all.js"></scr' + 'ipt>');
+    window.__dxVersion = version;
+  </script>
   <style>
     body { font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif; margin: 0; padding: 20px; background: #fafafa; }
     h1 { margin: 0 0 8px 0; font-size: 20px; }
@@ -32,15 +39,35 @@
     .verdict.bad { background: #fde7e9; color: #8a1c1c; border: 1px solid #f5b9bd; }
     button { padding: 8px 12px; border-radius: 4px; border: 1px solid #ccc; background: white; cursor: pointer; font-size: 13px; }
     button:hover { background: #f0f0f0; }
+    .versions { display: flex; gap: 8px; margin: 0 0 16px 0; align-items: center; }
+    .versions a { padding: 6px 12px; border-radius: 4px; border: 1px solid #ccc; background: white; text-decoration: none; color: #333; font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .versions a.active { background: #1f6feb; color: white; border-color: #1f6feb; font-weight: 600; }
+    .versions a:hover:not(.active) { background: #f0f0f0; }
+    .versions .label { font-size: 13px; color: #555; margin-right: 4px; }
   </style>
 </head>
 <body>
   <h1>Does <code>popup.on('hiding', ...)</code> inside <code>onAppointmentFormOpening</code> accumulate listeners?</h1>
   <p class="lead">
-    Open any appointment, then close the form (Cancel or click outside). Repeat several times.
-    Hypothesis (from PR-review): each opening adds a fresh listener without <code>.off()</code>, so the handler should fire <em>N</em> times on the <em>N</em>-th close.
-    Reality (from DevExtreme source): <code>AppointmentPopup.show()</code> calls <code>disposePopup()</code> before creating a new popup — so each opening starts with a brand-new instance, and listeners die with the old one.
+    Open any appointment, then close the form (Cancel or click outside). Repeat 4–5 times.
+    On <strong>25.1.x</strong> the popup instance is reused (created once, shown again) — so listeners added inside <code>onAppointmentFormOpening</code> WITHOUT <code>.off()</code> accumulate.
+    On <strong>25.2.x</strong> the popup is disposed and recreated on every open — listeners die with the old instance. The PR being reviewed targets 25_2, but all production users today are still on 25.1.x.
   </p>
+  <div class="versions">
+    <span class="label">DevExtreme version:</span>
+    <a href="?v=25.1.6">25.1.6</a>
+    <a href="?v=25.1.11">25.1.11 (latest 25.1)</a>
+    <a href="?v=25.2.3">25.2.3</a>
+    <a href="?v=25.2.6">25.2.6 (latest 25.2)</a>
+  </div>
+  <script>
+    document.querySelectorAll('.versions a').forEach(function (a) {
+      try {
+        const v = new URL(a.href).searchParams.get('v');
+        if (v === window.__dxVersion) a.classList.add('active');
+      } catch (_) {}
+    });
+  </script>
 
   <div class="layout">
     <div id="scheduler"></div>
